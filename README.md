@@ -109,6 +109,12 @@ reader, the same library, the same wording.
   found books in, at once, then the folders on the way to them, then the rest of the drive (where
   new books are only looked for): on a drive of 20 000 folders, the 77 that hold books are up to
   date in seconds.
+* **the news as a newsstand** (the news' ⋯ menu, « newsstand » / « plain list »): instead of a
+  line, each issue is a card — the periodical's name as a masthead, the picture of its longest
+  article (its cover when it has one), and the headlines of its three longest articles, each
+  beside its picture; in a wide window the leading picture stands beside the text. With « by periodical », each periodical shows the front page of its latest
+  issue. A front page is read on the drive the first time its card is seen, without fetching the
+  issue (about as much as its three pictures weigh), then kept on the computer.
 * **news by periodical** (the news' ⋯ menu, « by periodical » / « every issue »): one line per
   newspaper, magazine, newsletter or channel, the one with the latest issue first; a click lists
   its issues, the newest first, each under its own title. Issues go together by what their file

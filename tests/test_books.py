@@ -1367,6 +1367,66 @@ class SingleQuotes(unittest.TestCase):
         self.assertEqual(rb.epub_id(single, rb.EPUB), rb.epub_id(made, rb.EPUB))
 
 
+class FrontPages(unittest.TestCase):
+    """The front page of an issue, read by ranges as the drive hands them: its longest articles,
+    their headlines, their pictures. Case for case the Android app's FrontsTest."""
+
+    def issue(self, name, files):
+        book = path(name)
+        with zipfile.ZipFile(book, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, data in files.items():
+                z.writestr(n, data)
+        return rb.epub_front(rb.file_reader(book))
+
+    @staticmethod
+    def opf(n, extra="", meta=""):
+        return ("<package><metadata>%s</metadata><manifest><item id=\"nav\" href=\"toc.xhtml\" properties=\"nav\"/>%s" % (meta, extra)
+                + "".join('<item id="c%d" href="c%d.xhtml"/>' % (i, i) for i in range(n))
+                + '</manifest><spine><itemref idref="nav"/>' + "".join('<itemref idref="c%d"/>' % i for i in range(n)) + "</spine></package>")
+
+    @staticmethod
+    def article(title, words, img=None):
+        return '<html><body><p class="category">Monde</p><h1>%s</h1>%s<p>%s</p></body></html>' % (title, "<img src='%s' alt=''/>" % img if img else "", "mot " * words)
+
+    def test_the_longest_articles_come_first_with_their_pictures(self):
+        front = self.issue("front-a.epub", {
+            "OEBPS/content.opf": self.opf(5),
+            # the contents page is the longest file of all, and no article
+            "OEBPS/toc.xhtml": "<nav><h1>Sommaire</h1>" + "<li>x</li>" * 3000 + "</nav>",
+            "OEBPS/c0.xhtml": self.article("Court", 10),
+            "OEBPS/c1.xhtml": self.article("Le plus long &amp; l&#8217;<em>autre</em>&nbsp;?", 900, "img/a%20b.jpg"),
+            "OEBPS/c2.xhtml": self.article("Moyen", 600),
+            "OEBPS/c3.xhtml": self.article("Long", 750, "../OEBPS/b.png"),
+            "OEBPS/c4.xhtml": "<html><body><p>" + "sans titre " * 2000 + "</p></body></html>",
+            "OEBPS/img/a b.jpg": b"\x01\x02\x03", "OEBPS/b.png": b"\x04\x05"})
+        self.assertEqual(front["articles"], [("Le plus long & l’autre ?", b"\x01\x02\x03"), ("Long", b"\x04\x05"), ("Moyen", None)])
+        self.assertIsNone(front["cover"])
+
+    def test_only_what_the_contents_name_is_an_article(self):
+        front = self.issue("front-b.epub", {
+            "OEBPS/content.opf": self.opf(3),
+            "OEBPS/toc.xhtml": '<nav><ol><li><a href="c1.xhtml">Un</a></li><li><a href="c2.xhtml#top">Deux</a></li></ol></nav>',
+            "OEBPS/c0.xhtml": self.article("LE JOURNAL", 5000), "OEBPS/c1.xhtml": self.article("Un", 600), "OEBPS/c2.xhtml": self.article("Deux", 700)})
+        self.assertEqual([t for t, _p in front["articles"]], ["Deux", "Un"])
+
+    def test_a_few_lines_are_no_headline_beside_an_article(self):
+        files = {"c.opf": self.opf(2), "toc.xhtml": '<nav><a href="c0.xhtml">a</a><a href="c1.xhtml">b</a></nav>', "c1.xhtml": self.article("Sommaire", 20)}
+        self.assertEqual([t for t, _p in self.issue("front-c.epub", dict(files, **{"c0.xhtml": self.article("Un article", 900)}))["articles"]], ["Un article"])
+        # alone, short pieces are the issue
+        self.assertEqual([t for t, _p in self.issue("front-d.epub", dict(files, **{"c0.xhtml": self.article("Bref", 10)}))["articles"]], ["Sommaire", "Bref"])
+
+    def test_the_cover_is_found_either_way(self):
+        files = {"c0.xhtml": self.article("Un", 10), "toc.xhtml": "<nav/>", "cover.jpg": b"\x09\x09"}
+        three = self.issue("front-e.epub", dict(files, **{"c.opf": self.opf(1, '<item id="cv" href="cover.jpg" properties="cover-image"/>')}))
+        two = self.issue("front-f.epub", dict(files, **{"c.opf": self.opf(1, '<item id="cv" href="cover.jpg"/>', '<meta name="cover" content="cv"/>')}))
+        self.assertEqual((three["cover"], two["cover"]), (b"\x09\x09", b"\x09\x09"))
+
+    def test_what_is_no_epub_has_no_front(self):
+        with open(path("front-g.epub"), "wb") as fh:
+            fh.write(b"not a zip at all")
+        self.assertIsNone(rb.epub_front(rb.file_reader(path("front-g.epub"))))
+
+
 class Periodicals(unittest.TestCase):
     """The news by periodical: issues go together by what their file names share, the periodical
     is named as its issues name it inside."""

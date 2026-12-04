@@ -31,7 +31,7 @@ import requests
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 APP = "readers-books"
-VERSION = "1.21.0"
+VERSION = "1.22.0"
 AGENT = "Readers-Books/%s (+https://gallaz.ch/apps)" % VERSION
 
 
@@ -163,6 +163,9 @@ STRINGS = {
   "every issue": "chaque numéro",
   "newsstand": "kiosque",
   "plain list": "liste simple",
+  "update on opening": "mettre à jour à l'ouverture",
+  "do not update on opening": "ne pas mettre à jour à l'ouverture",
+  "looking for new issues…": "recherche de nouveaux numéros…",
   "the latest issue first": "dernière parution d'abord",
   "search": "rechercher",
   "title, author or folder": "titre, auteur ou dossier",
@@ -323,6 +326,9 @@ STRINGS = {
   "every issue": "jede Ausgabe",
   "newsstand": "Kiosk",
   "plain list": "einfache Liste",
+  "update on opening": "beim Öffnen aktualisieren",
+  "do not update on opening": "beim Öffnen nicht aktualisieren",
+  "looking for new issues…": "neue Ausgaben werden gesucht…",
   "the latest issue first": "neueste Ausgabe zuerst",
   "search": "suchen",
   "title, author or folder": "Titel, Autor oder Ordner",
@@ -483,6 +489,9 @@ STRINGS = {
   "every issue": "cada número",
   "newsstand": "quiosco",
   "plain list": "lista simple",
+  "update on opening": "actualizar al abrir",
+  "do not update on opening": "no actualizar al abrir",
+  "looking for new issues…": "buscando números nuevos…",
   "the latest issue first": "último número primero",
   "search": "buscar",
   "title, author or folder": "título, autor o carpeta",
@@ -643,6 +652,9 @@ STRINGS = {
   "every issue": "cada número",
   "newsstand": "quiosque",
   "plain list": "lista simples",
+  "update on opening": "atualizar ao abrir",
+  "do not update on opening": "não atualizar ao abrir",
+  "looking for new issues…": "a procurar novas edições…",
   "the latest issue first": "último número primeiro",
   "search": "pesquisar",
   "title, author or folder": "título, autor ou pasta",
@@ -804,6 +816,9 @@ STRINGS = {
   "every issue": "каждый выпуск",
   "newsstand": "киоск",
   "plain list": "простой список",
+  "update on opening": "обновлять при открытии",
+  "do not update on opening": "не обновлять при открытии",
+  "looking for new issues…": "поиск новых номеров…",
   "the latest issue first": "сначала с последним выпуском",
   "search": "поиск",
   "title, author or folder": "название, автор или папка",
@@ -1059,9 +1074,28 @@ class Book:
     """A parsed book. `magazine` is a list of Articles when the file is a magazine issue as the
     newspapers pipeline writes them: an article per chapter, a contents page with sections."""
 
-    def __init__(self, title, chapters, magazine=None):
+    def __init__(self, title, chapters, magazine=None, where=None):
         self.title, self.chapters, self.magazine = title, chapters, magazine
+        # in an EPUB, the chapter each of its pages begins with, by the page's path in the file (in
+        # small letters): how an article named from outside the book (the newsstand) is found
+        self.where = where or {}
         self.total = sum(c.length for c in chapters)
+
+    def chapter_of(self, path, headline):
+        """The chapter an article begins with, told by the path of its page in the file, else by
+        its headline (a front page read before the paths were kept has only that); None when the
+        book has no such article."""
+        if path and path.lower() in self.where:
+            return self.where[path.lower()]
+        def same(t):
+            return " ".join(t.replace("\u00a0", " ").split()).lower()
+        wanted = same(headline or "")
+        if not wanted:
+            return None
+        for a in self.magazine or ():
+            if same(a.title) == wanted:
+                return a.chapter
+        return next((i for i, c in enumerate(self.chapters) if same(c.title) == wanted), None)
 
     def chars_before(self, chapter):
         return sum(c.length for c in self.chapters[:chapter])
@@ -2340,7 +2374,7 @@ def parse_book(path, fmt, fallback_title):
     magazine = None
     if book.magazine:
         magazine = [Article(first_part[a.chapter], a.category, a.title, a.author, a.image) for a in book.magazine]
-    return Book(book.title, chapters, magazine)
+    return Book(book.title, chapters, magazine, {p: first_part[c] for p, c in book.where.items()})
 
 
 _LINK_TAG = re.compile(r"<link\b[^>]*>", re.I)
@@ -2478,8 +2512,9 @@ def _parse_epub(path, fallback_title):
             for a in magazine:
                 title_of.setdefault(a.chapter, a.title)
             articles = [Article(remap[a.chapter], a.category, a.title, a.author, a.image) for a in magazine]
-            return Book(title, [Chapter(title_of.get(c) or chapters[c].title, chapters[c].blocks) for c in keep], articles)
-        return Book(title, chapters)
+            return Book(title, [Chapter(title_of.get(c) or chapters[c].title, chapters[c].blocks) for c in keep], articles,
+                        {p: remap[c] for p, c in by_path.items() if c in remap})
+        return Book(title, chapters, where=by_path)
 
 
 def _parse_magazine(nav, nav_dir, chapters, by_path, htmls):
@@ -3439,7 +3474,7 @@ def headline_text(markup):
 
 
 def epub_front(read):
-    """{"cover": bytes or None, "articles": [(headline, picture bytes or None)]} of the issue
+    """{"cover": bytes or None, "articles": [(headline, picture bytes or None, path of its page)]} of the issue
     `read` gives (as WebDav.read_range); None when the drive would not say. The articles are the
     longest of those the contents page names (a title page, a printed contents have a heading
     too), the longest first."""
@@ -3509,7 +3544,7 @@ def epub_front(read):
         here = name.rsplit("/", 1)[0] + "/" if "/" in name else ""
         if not articles:
             lead = entries[name][3]
-        articles.append((title, picture(posixpath.normpath(here + unquote(src.split("#")[0]))) if src and "://" not in src and not src.startswith("data:") else None))
+        articles.append((title, picture(posixpath.normpath(here + unquote(src.split("#")[0]))) if src and "://" not in src and not src.startswith("data:") else None, name))
     return {"cover": picture(cover), "articles": articles}
 
 
@@ -3629,8 +3664,9 @@ class Fronts:
         os.makedirs(FRONTS_DIR, exist_ok=True)
         cover = self._save(front["cover"], k + "-c", self.LARGE)
         # without a cover the first article's picture leads the card: kept large
-        pictures = [self._save(data, "%s-%d" % (k, i), self.LARGE if i == 0 and not cover else self.SMALL) for i, (_t, data) in enumerate(front["articles"])]
-        page = {"titles": [t for t, _d in front["articles"]], "pictures": pictures, "cover": cover}
+        pictures = [self._save(data, "%s-%d" % (k, i), self.LARGE if i == 0 and not cover else self.SMALL) for i, (_t, data, _p) in enumerate(front["articles"])]
+        # `paths`: where each article is in the issue (absent from a front page read before they were kept)
+        page = {"titles": [t for t, _d, _p in front["articles"]], "pictures": pictures, "cover": cover, "paths": [p for _t, _d, p in front["articles"]]}
         _write_private(os.path.join(FRONTS_DIR, k + ".json"), json.dumps(page, ensure_ascii=False))
         self._prune()
         return dict(page, key=k)
@@ -3747,6 +3783,13 @@ def excluded_folders(cfg):
 
 def folder_under(parent, folder):
     return parent == "" or folder == parent or folder.startswith(parent + "/")
+
+
+def outermost_folders(folders):
+    """Of these folders, the ones that are inside no other of them; the top of the drive is none
+    (listing it is a whole sync)."""
+    named = sorted({f for f in folders if f})
+    return [f for f in named if not any(o != f and folder_under(o, f) for o in named)]
 
 
 def left_out(excluded, folder):
@@ -4154,6 +4197,8 @@ class RemoteLibrary:
         self.changed = 0            # bumped at every step, for the window to notice
         self.refreshing = False
         self.relisting = threading.Lock()
+        self.news_refreshing = False    # the folders of the news are being looked at again
+        self.news_refreshed = 0         # when they last were
         try:
             with open(KINDS_FILE, encoding="utf-8") as fh:
                 self.kinds = json.load(fh)
@@ -4241,6 +4286,35 @@ class RemoteLibrary:
                 pass                                # could not be read: what was known stays
             finally:
                 self.refreshing = False
+
+        threading.Thread(target=run, daemon=True).start()
+
+    NEWS_REFRESH_EVERY = 300        # the news are not looked for again on the drive sooner than this (seconds)
+
+    def refresh_news(self, cfg):
+        """The news brought up to date without a sync of the whole drive: the folders that hold
+        issues are listed again (each with the folders inside it); what is new there is told
+        apart when the news are shown. Not while a sync runs (it brings them), and not again
+        within NEWS_REFRESH_EVERY — coming back from an issue is no reason to ask the drive
+        again. In the background; what cannot be read leaves things as they are."""
+        now = time.time()
+        if remote_for(cfg) is None or self.scanning or self.news_refreshing or not self.matches(cfg) or now - self.news_refreshed < self.NEWS_REFRESH_EVERY:
+            return
+        folders = outermost_folders(b["folder"] for b in self.news(cfg))
+        if not folders:
+            return
+        self.news_refreshed, self.news_refreshing = now, True
+
+        def run():
+            try:
+                for folder in folders:
+                    try:
+                        self.relist(cfg, folder)
+                    except Exception:
+                        pass                        # could not be read: what was known stays
+            finally:
+                self.news_refreshing = False
+                self.changed += 1
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -5108,7 +5182,11 @@ DEFAULTS = {"theme": "DARK", "dark": True, "font": "sans", "text_size": "M", "re
             # the orders of a folder's books, of all books, of the folders, of the shelf; the library by top
             # folders only; a folder with the books of the folders inside it
             "library_sort": "NAME", "all_books_sort": "NEWEST", "folder_sort": "NAME", "shelf_sort": "OPENED",
-            "library_top_folders": False, "library_subfolders": False, "news_by_periodical": False, "news_kiosk": False,
+            "library_top_folders": False, "library_subfolders": False, "news_by_periodical": False,
+            # the news are a newsstand unless plain lines were chosen ("news_kiosk", of 1.21.0, is no longer read)
+            "news_plain": False,
+            # opening the news looks for new issues on the drive (the folders that hold issues only)
+            "news_refresh": True,
             # the folders of the drive that make the library (empty = the whole drive); whether the choice was offered
             "library_folders": [], "library_excluded": [], "library_folders_asked": False}
 AUTO_READER_PT = 13
@@ -6054,12 +6132,13 @@ THUMB = 64
 class Row:
     """`current` = the row one stands on (the list opens on it); `inverted` = drawn the same way
     without being it (a folder chosen for the library)."""
-    def __init__(self, title="", secondary="", action=None, menu=None, kind=ROW, current=False, lines=2, thumb=None, inverted=False, thumb_size=None, tools=None, front=None):
+    def __init__(self, title="", secondary="", action=None, menu=None, kind=ROW, current=False, lines=2, thumb=None, inverted=False, thumb_size=None, tools=None, front=None, article=None):
         self.title, self.secondary, self.action, self.menu = title, secondary, action, menu
         self.tools = tools or []        # TOOLS: (label, action) per button
         self.kind, self.current, self.lines, self.thumb, self.inverted = kind, current, lines, thumb, inverted
         self.thumb_size = thumb_size or THUMB
         self.front = front              # an issue of the newsstand (the book): the row is a card with its front page
+        self.article = article          # what a click on a headline of that front page does: article(headline, path of its page or None)
 
 
 def wrap(text, font, width, max_lines):
@@ -6160,8 +6239,8 @@ class RowDelegate(QtWidgets.QStyledItemDelegate):
         the picture of its longest article; and the headlines of its three longest articles, each
         beside its picture. In a wide window the leading picture stands on the left of the text.
         Until the front page is read (`ask`: it is asked for), the card is the masthead and its
-        line. → ([("pic", rect, which) or ("text", x, y, width, font, lines, dim)], height),
-        measured from the row's corner."""
+        line. → ([("pic", rect, which) or ("text", x, y, width, font, lines, dim) or ("article",
+        rect, which one): where a click opens that article], height), measured from the row's corner."""
         fronts = self.main.fronts
         page = fronts.page(self.main.cfg, row.front, ask=ask)
         mast, lead_font, head = self.front_fonts()
@@ -6200,12 +6279,17 @@ class RowDelegate(QtWidgets.QStyledItemDelegate):
         for i, title in enumerate(titles):
             if i == 0 and not cover:
                 # the longest article leads: its picture wide, its headline under it
+                from_y = y
                 if pictures[:1] == [True] and not wide:
                     pw = min(w, 620)
                     ops.append(("pic", QtCore.QRect(x, y + 12, pw, pw * 9 // 16), "0"))
                     y += 12 + pw * 9 // 16
                 text(title, lead_font, 3, 10)
+                ops.append(("article", QtCore.QRect(x, from_y, w, y - from_y), 0))
+                if wide and pictures[:1] == [True]:
+                    ops.append(("article", QtCore.QRect(ops[0][1]), 0))     # its picture, on the left
                 continue
+            from_y = y      # the space between two headlines belongs to the one under it: no gap to miss
             y += 12
             tx, tw, frame = x, w, 0
             if i < len(pictures) and pictures[i]:
@@ -6215,7 +6299,21 @@ class RowDelegate(QtWidgets.QStyledItemDelegate):
             tall = len(lines) * QtGui.QFontMetrics(head).height()
             ops.append(("text", tx, y + max(0, (frame - tall) // 2), tw, head, lines, False))
             y += max(frame, tall)
+            ops.append(("article", QtCore.QRect(x, from_y, w, y - from_y), i))
         return ops, max(y, top + side) + self.PAD_V + 6
+
+    def front_article(self, row, rect, at):
+        """(headline, path of its page or None) of the article of this card drawn at `at`, the
+        card standing in `rect`; None elsewhere on the card."""
+        page = self.main.fronts.page(self.main.cfg, row.front, ask=False)
+        if not page:
+            return None
+        ops, _height = self.front_plan(row, rect.width())
+        for op in ops:
+            if op[0] == "article" and op[1].translated(rect.topLeft()).contains(at) and op[2] < len(page["titles"]):
+                paths = page.get("paths") or []
+                return page["titles"][op[2]], (paths[op[2]] if op[2] < len(paths) else None) or None
+        return None
 
     def paint_front(self, p, option, row, fg, dim):
         ops, _height = self.front_plan(row, option.rect.width(), ask=True)
@@ -6238,7 +6336,7 @@ class RowDelegate(QtWidgets.QStyledItemDelegate):
                     p.fillRect(box, frame)
                 p.setClipping(False)
                 p.setRenderHint(QtGui.QPainter.Antialiasing, False)
-            else:
+            elif op[0] == "text":
                 _k, x, y, w, font, lines, dimmed = op
                 p.setFont(font)
                 p.setPen(dim if dimmed else fg)
@@ -6371,6 +6469,7 @@ class Listing(QtWidgets.QListWidget):
 
     def keyPressEvent(self, e):
         if e.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter) and self.currentItem():
+            self.last_press = QtCore.QPoint(-1, -1)     # by the keyboard: the row itself, no place in it
             self.itemActivated.emit(self.currentItem())
             return
         super().keyPressEvent(e)
@@ -7185,6 +7284,8 @@ class Main(QtWidgets.QMainWindow):
             self.folders_before = (chosen_folders(self.cfg), excluded_folders(self.cfg))
         if screen[0] == ADD_TO_LIBRARY:
             self.sending, self.sent, self.send_error = False, None, ""
+        if screen[0] == NEWS and self.cfg.get("news_refresh", True):
+            self.remote.refresh_news(dict(self.cfg))
         self.stack.append(screen)
         self.show_screen(reset=True)
 
@@ -7320,9 +7421,15 @@ class Main(QtWidgets.QMainWindow):
                     action()
             return
         if i is not None and i < len(self.rows) and self.rows[i].action:
+            row = self.rows[i]
+            # on a card of the newsstand, a click on a headline (or its picture) opens that article
+            found = self.delegate.front_article(row, self.listing.visualItemRect(item), self.listing.last_press) if row.front is not None and row.article else None
             self.listing.clearSelection()
             self.listing.setCurrentItem(None)
-            self.rows[i].action()
+            if found:
+                row.article(*found)
+            else:
+                row.action()
 
     def build_menu(self, items, title=None, menu=None):
         """A menu of plain words. `items` are (label, action), None for a rule; an action that is
@@ -7998,7 +8105,7 @@ class Main(QtWidgets.QMainWindow):
         if self.fronts.changed != self.fronts_seen:
             # a front page of the newsstand was read: its card takes its size
             self.fronts_seen = self.fronts.changed
-            if self.screen[0] in (NEWS, PERIODICAL) and self.cfg.get("news_kiosk"):
+            if self.screen[0] in (NEWS, PERIODICAL) and not self.cfg.get("news_plain"):
                 self.show_screen()
 
     def scan(self, fresh):
@@ -8320,28 +8427,36 @@ class Main(QtWidgets.QMainWindow):
 
     def screen_news(self):
         """The library's newspapers and magazines, whatever their folder: the newest issue first."""
-        kiosk = bool(self.cfg.get("news_kiosk"))
+        kiosk = not self.cfg.get("news_plain")
+        # what a look at the drive brought is told apart (issue or book) as it comes
+        if self.remote.index["scannedAt"] > 0:
+            self.remote.sort_books(self.cfg, {e["source"]: e.get("magazine") for e in self.library.books if e.get("source")})
+        looking = (_("looking for new issues…"),) if self.remote.news_refreshing else ()
+        refresh = ((_("do not update on opening"), lambda: self.set("news_refresh", False)) if self.cfg.get("news_refresh", True)
+                   else (_("update on opening"), lambda: self.set("news_refresh", True)))
         if self.cfg.get("news_by_periodical"):
             # by periodical: the one with the latest issue first, its issues one click further
             found = self.remote.periodicals(self.cfg)
-            rows = [Row(" · ".join((n_periodicals(len(found)), _("the latest issue first"))), kind=SECTION)]
+            rows = [Row(" · ".join((n_periodicals(len(found)), _("the latest issue first")) + looking), kind=SECTION)]
             for p in found:
                 # the newsstand: each periodical by the front page of its latest issue
                 rows.append(Row(p["name"], " · ".join((n_issues(len(p["issues"])), _("latest %s", date_label(p["latest"])))),
-                                lambda key=p["key"]: self.push((PERIODICAL, key)), front=p["issues"][0] if kiosk else None))
-            return _("news"), rows, [(_("every issue"), lambda: self.set("news_by_periodical", False)), self.kiosk_item(), None, (_("search"), self.ask_search)]
+                                lambda key=p["key"]: self.push((PERIODICAL, key)), front=p["issues"][0] if kiosk else None,
+                                # a headline opens the latest issue at its article
+                                article=lambda headline, path, b=p["issues"][0]: self.fetch(b, headline, path)))
+            return _("news"), rows, [(_("every issue"), lambda: self.set("news_by_periodical", False)), self.kiosk_item(), refresh, None, (_("search"), self.ask_search)]
         books = self.remote.news(self.cfg)
         # the newsstand names each issue by its periodical
         names = {b["ref"]: p["name"] for p in self.remote.periodicals(self.cfg) for b in p["issues"]} if kiosk else {}
         title, rows, menu = self.book_list(_("news"), books, "NEWEST", None, folder=True, dated=self.remote.issue_date,
-                                           heading=" · ".join((n_issues(len(books)), _("the newest first"))),
+                                           heading=" · ".join((n_issues(len(books)), _("the newest first")) + looking),
                                            masthead=(lambda b: names.get(b["ref"]) or remote_title(b)) if kiosk else None)
-        return title, rows, [(_("by periodical"), lambda: self.set("news_by_periodical", True)), self.kiosk_item(), None, (_("search"), self.ask_search)]
+        return title, rows, [(_("by periodical"), lambda: self.set("news_by_periodical", True)), self.kiosk_item(), refresh, None, (_("search"), self.ask_search)]
 
     def kiosk_item(self):
         """The news as a newsstand (a picture and the main headlines of each issue), or back as plain lines."""
-        on = bool(self.cfg.get("news_kiosk"))
-        return (_("plain list") if on else _("newsstand"), lambda: self.set("news_kiosk", not on))
+        on = not self.cfg.get("news_plain")
+        return (_("plain list") if on else _("newsstand"), lambda: self.set("news_plain", on))
 
     def screen_periodical(self):
         """The issues of one periodical of the news, the newest first, each named by its own title."""
@@ -8350,7 +8465,7 @@ class Main(QtWidgets.QMainWindow):
         title, rows, menu = self.book_list(found["name"] if found else _("news"), books, "NEWEST", None, dated=self.remote.issue_date,
                                            heading=" · ".join((n_issues(len(books)), _("the newest first"))),
                                            titled=lambda b: periodical_issue_title(b, self.remote.issue_title(b)),
-                                           masthead=(lambda b: found["name"]) if found and self.cfg.get("news_kiosk") else None)
+                                           masthead=(lambda b: found["name"]) if found and not self.cfg.get("news_plain") else None)
         return title, rows, [self.kiosk_item(), None, (_("search"), self.ask_search)]
 
     def screen_search(self):
@@ -8406,17 +8521,36 @@ class Main(QtWidgets.QMainWindow):
             where = (relative_folder(base, b["folder"]) or (_("top of the drive") if not base else "")) if folder else ""
             line = " · ".join(x for x in (state, seen, where, date_label((dated or (lambda b: b["modified"]))(b)), _ext(b["name"]), size_label(b["size"])) if x)
             if masthead:
-                rows.append(Row(masthead(b), " · ".join(x for x in (date_label((dated or (lambda b: b["modified"]))(b)), state) if x), lambda b=b: self.fetch(b), front=b))
+                rows.append(Row(masthead(b), " · ".join(x for x in (date_label((dated or (lambda b: b["modified"]))(b)), state) if x), lambda b=b: self.fetch(b), front=b,
+                                article=lambda headline, path, b=b: self.fetch(b, headline, path)))
                 continue
             rows.append(Row((titled or remote_title)(b), line, lambda b=b: self.fetch(b)))
         menu = self.order_menu(BOOK_ORDERS, order, setting) + list(extra)
         menu += [None, (_("search again"), self.ask_search)] if searching else [None, (_("search"), self.ask_search)]
         return title, rows, menu
 
-    def fetch(self, book):
+    def open_at(self, entry, headline=None, path=None):
+        """A book of the shelf opened; with a `headline` of its front page (and the `path` of
+        that article's page when it is known), at that article — where it was left, else at its
+        top. A book that has no such article opens as it always does."""
+        start = None
+        if headline:
+            try:
+                start = self.library.book(entry).chapter_of(path, headline)
+            except Exception:
+                start = None
+        if start is None:
+            return self.open_entry(entry)
+        at = (entry.get("places") or {}).get(str(start))
+        self.library.save_position(entry["id"], at[0] if at else start, at[1] if at else 0, entry.get("progress", 0),
+                                   article=start if entry.get("magazine") else None)
+        self.push((BOOK, entry["id"]))
+
+    def fetch(self, book, headline=None, path=None):
+        """A book of the drive opened, fetched first when it is not here; `headline`, `path`: see open_at."""
         entry = self.library.by_source(book["ref"])
         if entry:
-            return self.open_entry(entry)
+            return self.open_at(entry, headline, path)
         if self.fetching:
             return
         self.fetching, self.fetch_error = book["ref"], ""
@@ -8439,7 +8573,7 @@ class Main(QtWidgets.QMainWindow):
                                     else _("the book could not be fetched: %s", str(error)[:160] or _("this file could not be read")))
                 self.show_screen()
             elif self.screen == screen:
-                self.open_entry(entry)
+                self.open_at(entry, headline, path)
             else:
                 self.show_screen()
 

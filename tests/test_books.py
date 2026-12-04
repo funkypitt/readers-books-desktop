@@ -1399,7 +1399,7 @@ class FrontPages(unittest.TestCase):
             "OEBPS/c3.xhtml": self.article("Long", 750, "../OEBPS/b.png"),
             "OEBPS/c4.xhtml": "<html><body><p>" + "sans titre " * 2000 + "</p></body></html>",
             "OEBPS/img/a b.jpg": b"\x01\x02\x03", "OEBPS/b.png": b"\x04\x05"})
-        self.assertEqual(front["articles"], [("Le plus long & l’autre ?", b"\x01\x02\x03"), ("Long", b"\x04\x05"), ("Moyen", None)])
+        self.assertEqual(front["articles"], [("Le plus long & l’autre ?", b"\x01\x02\x03", "OEBPS/c1.xhtml"), ("Long", b"\x04\x05", "OEBPS/c3.xhtml"), ("Moyen", None, "OEBPS/c2.xhtml")])
         self.assertIsNone(front["cover"])
 
     def test_only_what_the_contents_name_is_an_article(self):
@@ -1407,13 +1407,13 @@ class FrontPages(unittest.TestCase):
             "OEBPS/content.opf": self.opf(3),
             "OEBPS/toc.xhtml": '<nav><ol><li><a href="c1.xhtml">Un</a></li><li><a href="c2.xhtml#top">Deux</a></li></ol></nav>',
             "OEBPS/c0.xhtml": self.article("LE JOURNAL", 5000), "OEBPS/c1.xhtml": self.article("Un", 600), "OEBPS/c2.xhtml": self.article("Deux", 700)})
-        self.assertEqual([t for t, _p in front["articles"]], ["Deux", "Un"])
+        self.assertEqual([t for t, _d, _p in front["articles"]], ["Deux", "Un"])
 
     def test_a_few_lines_are_no_headline_beside_an_article(self):
         files = {"c.opf": self.opf(2), "toc.xhtml": '<nav><a href="c0.xhtml">a</a><a href="c1.xhtml">b</a></nav>', "c1.xhtml": self.article("Sommaire", 20)}
-        self.assertEqual([t for t, _p in self.issue("front-c.epub", dict(files, **{"c0.xhtml": self.article("Un article", 900)}))["articles"]], ["Un article"])
+        self.assertEqual([t for t, _d, _p in self.issue("front-c.epub", dict(files, **{"c0.xhtml": self.article("Un article", 900)}))["articles"]], ["Un article"])
         # alone, short pieces are the issue
-        self.assertEqual([t for t, _p in self.issue("front-d.epub", dict(files, **{"c0.xhtml": self.article("Bref", 10)}))["articles"]], ["Sommaire", "Bref"])
+        self.assertEqual([t for t, _d, _p in self.issue("front-d.epub", dict(files, **{"c0.xhtml": self.article("Bref", 10)}))["articles"]], ["Sommaire", "Bref"])
 
     def test_the_cover_is_found_either_way(self):
         files = {"c0.xhtml": self.article("Un", 10), "toc.xhtml": "<nav/>", "cover.jpg": b"\x09\x09"}
@@ -1524,7 +1524,7 @@ class News(unittest.TestCase):
                     break
                 except Exception:
                     time.sleep(0.1)
-            rb.save_config(dict(rb.DEFAULTS, url=self.BASE, username="u", password="p"))
+            rb.save_config(dict(rb.DEFAULTS, url=self.BASE, username="u", password="p", news_plain=True))
             for f in (rb.INDEX_FILE, rb.KINDS_FILE):
                 if os.path.exists(f):
                     os.remove(f)
@@ -1591,6 +1591,78 @@ class News(unittest.TestCase):
             finally:
                 rb.WebDav.list = slow
                 rb.WebDav.list_all = whole
+
+            def open_news():
+                main.remote.news_refreshed = 0      # as if the news had not been opened for a while
+                main.home()
+                main.show_screen()
+                next(r for r in main.rows if r.title == rb._("news")).action()
+                self.assertEqual(main.screen, (rb.NEWS,))
+
+            def put(day):
+                with open(make_books.epub(path("n-%d.epub" % day), "Le Temps — %d novembre 2026" % day, magazine=True), "rb") as fh:
+                    rb.requests.put(self.BASE + "/journaux/2026-11-%02d-letemps.epub" % day, data=fh.read(), auth=auth)
+
+            # opening the news looks for new issues by itself: the folders that hold issues are listed again, no sync
+            put(6)
+            lists = []
+            rb.WebDav.list = lambda webdav, folder: lists.append(folder) or slow(webdav, folder)
+            try:
+                open_news()
+                LibraryPage.settle(self, main, lambda: len(main.remote.news(main.cfg)) == 4 and not main.remote.news_refreshing, "the issue of the day in the news")
+            finally:
+                rb.WebDav.list = slow
+            self.assertFalse(main.remote.scanning)
+            self.assertTrue(lists and all("journaux" in f for f in lists), lists)
+            main.show_screen()
+            self.assertEqual([r.title for r in main.rows if r.kind == rb.ROW][0], "2026-11-06-letemps")
+            menu = [m[0] for m in main.menu_items if m]
+            self.assertIn(rb._("do not update on opening"), menu)
+            # turned off, the drive is not asked
+            main.set("news_refresh", False)
+            self.assertIn(rb._("update on opening"), [m[0] for m in main.menu_items if m])
+            put(7)
+            open_news()
+            self.assertFalse(main.remote.news_refreshing)
+            self.assertEqual(len(main.remote.news(main.cfg)), 4)
+            main.set("news_refresh", True)
+
+            # the newsstand: a click on a headline opens the issue at that article; elsewhere on the card, the issue as ever
+            main.set("news_plain", False)
+            cards = [r for r in main.rows if r.front is not None]
+            self.assertEqual(len(cards), 4)
+
+            def click(row, spot):
+                """A click on a card: `spot` picks the place from the card's plan and its rectangle."""
+                main.show_screen()
+                row = next(r for r in main.rows if r.front is not None and r.front["ref"] == row.front["ref"])
+                item = main.listing.item(main.rows.index(row))
+                main.listing.scrollToItem(item, rb.QtWidgets.QAbstractItemView.PositionAtTop)
+                rect = main.listing.visualItemRect(item)
+                main.listing.last_press = spot(main.delegate.front_plan(row, rect.width())[0], rect)
+                main.activate(item)
+
+            first, second = cards[0], cards[1]
+            LibraryPage.settle(self, main, lambda: all(main.fronts.page(main.cfg, r.front, ask=True) for r in (first, second)), "the front pages")
+            page = main.fronts.page(main.cfg, first.front, ask=False)
+            self.assertEqual(len(page["paths"]), len(page["titles"]))
+            which = len(page["titles"]) - 1
+            click(first, lambda ops, rect: next(op[1] for op in ops if op[0] == "article" and op[2] == which).translated(rect.topLeft()).center())
+            LibraryPage.settle(self, main, lambda: main.screen[0] == rb.BOOK, "the issue opened at the article")
+            entry = main.library.get(main.screen[1])
+            book = main.library.book(entry)
+            self.assertEqual(entry["chapter"], book.chapter_of(page["paths"][which], ""))
+            self.assertEqual(entry["chapter"], book.chapter_of(None, page["titles"][which]))
+            self.assertEqual(" ".join(book.chapters[entry["chapter"]].title.split()), page["titles"][which])
+            self.assertEqual(main.reader.chapter, entry["chapter"])
+            LibraryPage.shot(self, main, "news_headline_opened")
+            main.pop()
+            self.assertEqual(main.screen, (rb.NEWS,))
+            # on the masthead: the issue, never opened, at its contents
+            click(second, lambda ops, rect: rect.topLeft() + rb.QtCore.QPoint(30, 14))
+            LibraryPage.settle(self, main, lambda: main.screen[0] == rb.CHAPTERS, "the issue opened at its contents")
+            main.pop()
+            LibraryPage.shot(self, main, "news_newsstand")
             main.close()
         finally:
             server.terminate()
